@@ -14,3 +14,11 @@ dist/
 *.log
 *.tsbuildinfo
 .fairdraw-backup-*/
+coverage/
+.vite/
+.vercel/
+Thumbs.db
+.idea/
+.vscode/
+.pullthelever-backup-*/
+.ptl-backup-*/
