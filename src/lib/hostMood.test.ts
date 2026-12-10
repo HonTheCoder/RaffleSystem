@@ -9,6 +9,7 @@ describe('Host 3D expressions', () => {
   });
   it('shows heart-eyes immediately on winner reveal and while settling back into idle', () => {
     expect(getHostMood('celebrate', 20, 0, true, false)).toBe('hearts');
+    expect(getHostMood('victory', 20, 0, true, false)).toBe('hearts');
     expect(getHostMood('idle', 21, 28, true, false)).toBe('hearts');
     expect(getHostMood('idle', 27.99, 28, true, false)).toBe('hearts');
     expect(getHostMood('idle', 28.01, 28, true, false)).not.toBe('hearts');

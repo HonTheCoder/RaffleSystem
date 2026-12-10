@@ -3,18 +3,25 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { celebrationPose, easeBetween, leverPullAmount, limitedJointAngle, solveReach } from '../lib/hostMotion';
 import { getHostMood, type HostMood } from '../lib/hostMood';
+import { selectImportedDanceClip } from '../lib/importedDance';
+import type { HostDanceClip } from '../lib/winnerDance';
+import type { WinnerPresentationPhase } from '../lib/drawSequence';
 
-type Phase = 'idle' | 'pull' | 'spin' | 'celebrate';
-type Props = { phase: Phase; accent: string; dance: boolean; expressions: boolean };
+type Phase = 'idle' | 'pull' | 'spin' | 'celebrate' | 'victory';
+type Props = { phase: Phase; accent: string; dance: boolean; expressions: boolean; presentation?: boolean; presentationStage?: WinnerPresentationPhase; presentationMotion?: boolean; presentationDance?: HostDanceClip };
 /**
  * Presentation only. The secure draw is selected by App before the pull begins.
  * The lever, hand target, and Host share ONE Three.js coordinate system.
  */
-export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
+export function HostCharacter3D({ phase, accent, dance, expressions, presentation = false, presentationStage = 'dance', presentationMotion = true, presentationDance }: Props) {
   const mount = useRef<HTMLDivElement>(null);
   const phaseRef = useRef(phase);
+  const stageRef = useRef(presentationStage);
+  const motionRef = useRef(presentationMotion);
   const [error, setError] = useState('');
   useEffect(() => { phaseRef.current = phase; }, [phase]);
+  useEffect(() => { stageRef.current = presentationStage; }, [presentationStage]);
+  useEffect(() => { motionRef.current = presentationMotion; }, [presentationMotion]);
 
   useEffect(() => {
     const root = mount.current;
@@ -47,14 +54,14 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
     scene.add(rim);
 
     const camera = new THREE.OrthographicCamera(-2.5, 2.5, 2.4, -2.4, 0.1, 100);
-    camera.position.set(-0.06, 1.75, 11);
-    camera.lookAt(-0.06, 1.75, 0);
+    camera.position.set(presentation ? 0 : -0.06, 1.75, 11);
+    camera.lookAt(presentation ? 0 : -0.06, 1.75, 0);
 
     const resize = () => {
       if (!root.clientWidth || !root.clientHeight) return;
       const aspect = root.clientWidth / root.clientHeight;
       // Allow extra room for the full jump and extended hand; no crop at the screen edge.
-      const height = Math.max(4.55, 4.9 / aspect);
+      const height = presentation ? Math.max(4.30, 3.45 / aspect) : Math.max(4.55, 4.9 / aspect);
       const width = height * aspect;
       camera.left = -width / 2;
       camera.right = width / 2;
@@ -73,6 +80,7 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
     const materials = [metal, darkMetal, gold];
     const lever = new THREE.Group();
     scene.add(lever);
+    lever.visible = !presentation;
     // The pivot is at the MACHINE SIDE. This group is inside the same 3D viewport as the hand.
     const pivotX = -1.00;
     const pivotY = 1.26;
@@ -108,7 +116,7 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
     const gripWorld = new THREE.Vector3();
 
     const actor = new THREE.Group();
-    actor.position.x = 0.55;
+    actor.position.x = presentation ? 0 : 0.55;
     scene.add(actor);
 
     // These are actual Three.js meshes, not OS/keyboard emoji glyphs or flat DOM images.
@@ -188,6 +196,8 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
     moodCloud.visible = false;
     let host: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
+    let importedDance: THREE.AnimationAction | null = null;
+    let importedDanceLoaded = false;
     let shoulder: THREE.Object3D | undefined;
     let elbow: THREE.Object3D | undefined;
     let wrist: THREE.Object3D | undefined;
@@ -195,6 +205,9 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
     let freeElbow: THREE.Object3D | undefined;
     let leftKnee: THREE.Object3D | undefined;
     let rightKnee: THREE.Object3D | undefined;
+    let leftHip: THREE.Object3D | undefined;
+    let rightHip: THREE.Object3D | undefined;
+    let head: THREE.Object3D | undefined;
     const rest = new Map<THREE.Object3D, THREE.Quaternion>();
     const zAxis = new THREE.Vector3(0, 0, 1);
     const targetQuaternion = new THREE.Quaternion();
@@ -221,7 +234,11 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       bone.quaternion.slerp(targetQuaternion, 1 - Math.exp(-13 * dt));
     };
 
-    new GLTFLoader().load('/models/FAIRDRAW-Host-Free-Rigged.glb', (gltf) => {
+    // Optional user-retargeted GLB from a CC0 dance library. Fall back safely if absent.
+    const regularModel = '/models/FAIRDRAW-Host-Free-Rigged.glb';
+    const danceModel = '/models/PULLTHELEVER-Host-3-Dances.glb';
+    const loadHost = (path: string, custom: boolean) => new GLTFLoader().load(path, (gltf) => {
+      if(custom && !gltf.animations.some(clip => clip.name === presentationDance)){loadHost(regularModel,false);return;}
       if (!running) return;
       host = gltf.scene;
       const bounds = new THREE.Box3().setFromObject(host);
@@ -244,20 +261,34 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       freeElbow = host.getObjectByName('RightElbow');
       leftKnee = host.getObjectByName('LeftKnee');
       rightKnee = host.getObjectByName('RightKnee');
-      for (const joint of [shoulder, elbow, freeShoulder, freeElbow, leftKnee, rightKnee]) trackJoint(joint);
+      leftHip = host.getObjectByName('LeftHip');
+      rightHip = host.getObjectByName('RightHip');
+      head = host.getObjectByName('Head');
+      for (const joint of [shoulder, elbow, freeShoulder, freeElbow, leftKnee, rightKnee, leftHip, rightHip, head]) trackJoint(joint);
 
-      // Use ONLY the subtle Idle clip. The old CelebrateJump clip drove the root
-      // and both shoulders while a second code-driven jump ran simultaneously.
-      // That double animation was responsible for the unnatural hop and arm spins.
       const idleClip = gltf.animations.find(a => a.name === 'Idle');
-      if (idleClip) {
+      const danceClip = custom ? gltf.animations.find(clip => clip.name === presentationDance) ?? selectImportedDanceClip(gltf.animations) : undefined;
+      if(danceClip && presentation && motionRef.current && !reducedMotion){
+        mixer = new THREE.AnimationMixer(host);
+        importedDance = mixer.clipAction(danceClip);
+        // Keep the *actual exported dance* looping for as long as the modal
+        // remains open, even after the winner's name appears.
+        importedDance.setLoop(THREE.LoopRepeat, Infinity);
+        importedDance.clampWhenFinished = false;
+        importedDance.timeScale = 1;
+        importedDance.play();
+        importedDanceLoaded = true;
+      }else if(idleClip){
         mixer = new THREE.AnimationMixer(host);
         mixer.clipAction(idleClip).setLoop(THREE.LoopRepeat, Infinity).play();
       }
       setError('');
     }, undefined, () => {
-      if (running) setError('Unable to load the Host model. Check public/models.');
+      if(!running)return;
+      if(custom){loadHost(regularModel,false);return;}
+      setError('Unable to load the Host model. Check public/models.');
     });
+    loadHost(presentation && motionRef.current && !reducedMotion ? danceModel : regularModel, presentation && motionRef.current && !reducedMotion);
 
     /** Compute a stable, bounded reach to the real handle position. */
     const gripAngles = (weight: number): { shoulder: number; elbow: number } => {
@@ -292,7 +323,7 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       t += dt;
       const phaseNow = phaseRef.current;
       if (phaseNow !== previous) {
-        if (phaseNow === 'celebrate') heartHoldUntil = t + 9.3;
+        if (phaseNow === 'celebrate' || phaseNow === 'victory') heartHoldUntil = t + 9.3;
         if (previous === 'celebrate' && phaseNow === 'idle') heartHoldUntil = Math.max(heartHoldUntil, t + 7.2);
         if (phaseNow === 'pull' || phaseNow === 'spin') heartHoldUntil = -1;
         previous = phaseNow;
@@ -301,6 +332,9 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       }
       elapsed += dt;
       mixer?.update(dt);
+      // Stage changes never stop the imported dance. It keeps looping until
+      // the celebration modal unmounts and the mixer is disposed.
+      if (importedDance && stageRef.current === 'reveal' && !importedDance.isRunning()) importedDance.play();
 
       // The winner is already selected before this decorative sequence starts.
       // Keep the lever's timing aligned with the 1.9-second pull phase.
@@ -320,21 +354,30 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       // A restrained repeating idle groove: arms stay within anatomical limits.
       // During pull/spin/celebration these dance offsets are exactly zero.
       const dancing = phaseNow === 'idle' && dance && !reducedMotion;
+      // The combined user-supplied GLB provides three independent real dance clips. Do not overwrite
+      // its joints with procedural poses: that caused the twisted-arm V18 dance.
+      const customMotion = importedDanceLoaded && phaseNow === 'victory';
       const beat = dancing ? Math.sin(t * 2.0) : 0;
       const bounce = dancing ? Math.max(0, Math.sin(t * 4.0)) : 0;
       const wave = dancing ? Math.sin(t * 2.0 + 1.3) : 0;
-      moveJoint(shoulder, arm.shoulder - celebration.armRaise + (dancing ? 0.13 * beat : 0), dt);
-      moveJoint(elbow, arm.elbow + celebration.elbowBend + (dancing ? 0.068 * wave : 0), dt);
-      moveJoint(freeShoulder, celebration.armRaise + (dancing ? -0.14 * beat : 0) + (phaseNow === 'spin' ? 0.018 * Math.sin(t * 1.7) : 0), dt);
-      moveJoint(freeElbow, -celebration.elbowBend + (dancing ? -0.075 * wave : 0), dt);
-      moveJoint(leftKnee, celebration.kneeBend + (dancing ? 0.043 * bounce : 0), dt);
-      moveJoint(rightKnee, -celebration.kneeBend + (dancing ? -0.043 * bounce : 0), dt);
+      if(!customMotion){
+        moveJoint(shoulder, arm.shoulder - celebration.armRaise + (dancing ? 0.13 * beat : 0), dt);
+        moveJoint(elbow, arm.elbow + celebration.elbowBend + (dancing ? 0.068 * wave : 0), dt);
+        moveJoint(freeShoulder, celebration.armRaise + (dancing ? -0.14 * beat : 0) + (phaseNow === 'spin' ? 0.018 * Math.sin(t * 1.7) : 0), dt);
+        moveJoint(freeElbow, -celebration.elbowBend + (dancing ? -0.075 * wave : 0), dt);
+        moveJoint(leftHip, 0, dt);
+        moveJoint(rightHip, 0, dt);
+        moveJoint(leftKnee, celebration.kneeBend + (dancing ? 0.043 * bounce : 0), dt);
+        moveJoint(rightKnee, -celebration.kneeBend + (dancing ? -0.043 * bounce : 0), dt);
+        moveJoint(head, 0, dt);
+      }
 
       const idleMotion = phaseNow === 'idle' || phaseNow === 'spin';
-      actor.rotation.y = phaseNow === 'pull' ? -0.025 * easeBetween(0.05, 0.22, progress) : Math.sin(t * 0.58) * (dancing ? 0.045 : 0.015);
-      actor.rotation.z = phaseNow === 'pull' ? 0.025 * pull : celebration.tilt + (dancing ? 0.025 * beat : idleMotion ? Math.sin(t * 0.78) * 0.006 : 0);
-      // One celebration hop only; dancing adds a tiny grounded rhythm when idle.
-      actor.position.y = celebration.vertical + (dancing ? 0.014 * bounce : idleMotion ? Math.sin(t * 1.22) * 0.006 : 0);
+      actor.position.x = presentation ? 0 : 0.55;
+      // A subtle audience-facing correction in modal view; keep the authored 3D dances intact.
+      actor.rotation.y = presentation ? 0.17 : phaseNow === 'pull' ? -0.025 * easeBetween(0.05, 0.22, progress) : Math.sin(t * 0.58) * (dancing ? 0.045 : 0.015);
+      actor.rotation.z = phaseNow === 'pull' ? 0.025 * pull : customMotion ? 0 : celebration.tilt + (dancing ? 0.025 * beat : idleMotion ? Math.sin(t * 0.78) * 0.006 : 0);
+      actor.position.y = customMotion ? 0 : celebration.vertical + (dancing ? 0.014 * bounce : idleMotion ? Math.sin(t * 1.22) * 0.006 : 0);
 
       // A win is always celebrated with heart-eyes, even after the Host settles
       // back into idle. No impatient/sad expression is ever rendered.
@@ -374,9 +417,9 @@ export function HostCharacter3D({ phase, accent, dance, expressions }: Props) {
       for (const material of materials) material.dispose();
       renderer.dispose();
     };
-  }, [accent, dance, expressions]);
+  }, [accent, dance, expressions, presentation, presentationDance]);
 
-  return <div ref={mount} className="v12-host-canvas" role="img" aria-label="3D Host dances gently while idle, shows occasional happy 3D faces and heart-eyes when someone wins, pulls the machine lever, and celebrates winners">
+  return <div ref={mount} className={'v12-host-canvas' + (presentation ? ' victory-host-canvas' : '')} role="img" aria-label="3D Host performs an imported dance when installed, shows a happy heart-eyes expression, and pulls the machine lever">
     {error && <div className="v9-host-fallback">{error}</div>}
   </div>;
 }
